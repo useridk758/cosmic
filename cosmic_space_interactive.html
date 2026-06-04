@@ -1,0 +1,328 @@
+
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;}
+  body{background:#000;}
+  canvas{display:block;width:100%;cursor:crosshair;}
+  #ui{position:absolute;top:12px;left:0;right:0;display:flex;justify-content:center;gap:16px;pointer-events:none;}
+  .pill{background:rgba(255,255,255,0.07);border:0.5px solid rgba(255,255,255,0.15);border-radius:20px;padding:5px 14px;font-family:sans-serif;font-size:12px;color:rgba(255,255,255,0.5);}
+  #wrap{position:relative;width:100%;background:#000;border-radius:12px;overflow:hidden;}
+</style>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="ui">
+    <span class="pill">move mouse → warp gravity</span>
+    <span class="pill">click → supernova burst</span>
+    <span class="pill">scroll → zoom</span>
+  </div>
+</div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('wrap');
+
+let W, H, cx, cy, mouse = {x:0,y:0,active:false}, zoom = 1, time = 0;
+
+function resize(){
+  W = canvas.width = wrap.offsetWidth;
+  H = canvas.height = Math.round(W * 0.62);
+  cx = W/2; cy = H/2;
+  initStars();
+}
+
+// --- Stars ---
+const NUM_STARS = 420;
+let stars = [];
+function initStars(){
+  stars = [];
+  for(let i=0;i<NUM_STARS;i++){
+    stars.push({
+      ox: Math.random()*W,
+      oy: Math.random()*H,
+      x: 0, y: 0,
+      r: Math.random()*1.8+0.2,
+      speed: Math.random()*0.4+0.05,
+      twinkle: Math.random()*Math.PI*2,
+      twinkleSpeed: Math.random()*0.04+0.01,
+      hue: Math.random()<0.15 ? (Math.random()<0.5?200:40) : 0,
+      sat: Math.random()<0.15 ? 80 : 0,
+    });
+    stars[i].x = stars[i].ox;
+    stars[i].y = stars[i].oy;
+  }
+}
+
+// --- Nebula clouds ---
+const NEBULAS = [
+  {x:0.25,y:0.35,r:0.22,hue:260,alpha:0.18},
+  {x:0.72,y:0.55,r:0.18,hue:200,alpha:0.14},
+  {x:0.5, y:0.8, r:0.15,hue:330,alpha:0.12},
+  {x:0.15,y:0.7, r:0.12,hue:180,alpha:0.10},
+  {x:0.85,y:0.2, r:0.14,hue:40, alpha:0.10},
+];
+
+// --- Particles (mouse burst) ---
+let particles = [];
+function burst(x,y){
+  for(let i=0;i<120;i++){
+    const angle = Math.random()*Math.PI*2;
+    const speed = Math.random()*6+1;
+    const hue = Math.random()*60+200;
+    particles.push({
+      x,y,
+      vx: Math.cos(angle)*speed,
+      vy: Math.sin(angle)*speed,
+      life:1,
+      decay: Math.random()*0.015+0.008,
+      r: Math.random()*2.5+0.5,
+      hue,
+      trail:[],
+    });
+  }
+}
+
+// --- Shooting stars ---
+let shooters = [];
+let shooterTimer = 0;
+function spawnShooter(){
+  const edge = Math.random();
+  let x,y,vx,vy;
+  const speed = Math.random()*4+3;
+  const angle = (Math.random()*0.6+0.15)*Math.PI;
+  if(edge<0.5){x=0; y=Math.random()*H*0.6;}
+  else{x=W; y=Math.random()*H*0.6; }
+  vx = (edge<0.5?1:-1)*Math.cos(angle)*speed;
+  vy = Math.sin(angle)*speed;
+  shooters.push({x,y,vx,vy,life:1,decay:0.015,trail:[],hue:Math.random()*40+180});
+}
+
+// --- Galaxy spiral ---
+const GALAXY_ARMS = 3;
+const GALAXY_POINTS = 280;
+let galaxy = [];
+function initGalaxy(){
+  galaxy = [];
+  for(let arm=0;arm<GALAXY_ARMS;arm++){
+    for(let i=0;i<GALAXY_POINTS;i++){
+      const t = i/GALAXY_POINTS;
+      const angle = arm*(Math.PI*2/GALAXY_ARMS) + t*Math.PI*4;
+      const radius = t * Math.min(W,H)*0.28;
+      const scatter = (1-t)*20*Math.random() - 10;
+      const x = cx + Math.cos(angle)*radius + scatter;
+      const y = cy + Math.sin(angle)*radius * 0.45 + scatter*0.5;
+      const brightness = 0.1+Math.random()*0.7;
+      const sz = Math.random()*1.4+0.2;
+      const hue = 30+arm*80+Math.random()*30;
+      galaxy.push({x,y,brightness,sz,hue,arm,t,angle0:angle});
+    }
+  }
+}
+
+function drawNebulas(){
+  NEBULAS.forEach(n=>{
+    const nx = n.x*W, ny = n.y*H;
+    const nr = n.r*Math.min(W,H);
+    const wobble = Math.sin(time*0.3+n.hue)*0.02;
+    const g = ctx.createRadialGradient(nx,ny,0,nx,ny,nr*(1+wobble));
+    g.addColorStop(0,  `hsla(${n.hue},70%,60%,${n.alpha})`);
+    g.addColorStop(0.5,`hsla(${n.hue+20},60%,40%,${n.alpha*0.5})`);
+    g.addColorStop(1,  `hsla(${n.hue},50%,20%,0)`);
+    ctx.fillStyle=g;
+    ctx.beginPath();
+    ctx.ellipse(nx,ny,nr,nr*0.6,time*0.02,0,Math.PI*2);
+    ctx.fill();
+  });
+}
+
+function drawGalaxy(){
+  const rot = time*0.004;
+  galaxy.forEach(p=>{
+    const angle = p.angle0 + rot;
+    const radius = p.t * Math.min(W,H)*0.28;
+    const gx = cx + Math.cos(angle)*radius;
+    const gy = cy + Math.sin(angle)*radius*0.45;
+
+    // gravity warp
+    let dx = gx - mouse.x, dy = gy - mouse.y;
+    const dist = Math.sqrt(dx*dx+dy*dy)+1;
+    const pull = mouse.active ? 80/dist : 0;
+    const wx = gx - dx*pull/dist*0.4;
+    const wy = gy - dy*pull/dist*0.4;
+
+    const twinkle = 0.5+0.5*Math.sin(time*0.05+p.t*20+p.arm);
+    ctx.beginPath();
+    ctx.arc(wx,wy,p.sz*(0.7+twinkle*0.6),0,Math.PI*2);
+    ctx.fillStyle=`hsla(${p.hue},80%,${60+twinkle*30}%,${p.brightness*twinkle})`;
+    ctx.fill();
+  });
+}
+
+function drawStars(){
+  stars.forEach(s=>{
+    s.twinkle += s.twinkleSpeed;
+    const tw = 0.4+0.6*Math.sin(s.twinkle);
+
+    // gravity pull toward mouse
+    if(mouse.active){
+      const dx = mouse.x - s.x, dy = mouse.y - s.y;
+      const dist = Math.sqrt(dx*dx+dy*dy)+1;
+      const force = 900/(dist*dist+200);
+      s.x += dx/dist*force*s.speed;
+      s.y += dy/dist*force*s.speed;
+    } else {
+      s.x += (s.ox-s.x)*0.02;
+      s.y += (s.oy-s.y)*0.02;
+    }
+
+    const alpha = 0.3+0.7*tw;
+    const col = s.sat>0 ? `hsla(${s.hue},${s.sat}%,85%,${alpha})` : `rgba(255,255,255,${alpha})`;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r*tw, 0, Math.PI*2);
+    ctx.fillStyle = col;
+    ctx.fill();
+
+    // star glow
+    if(s.r>1.2){
+      const g = ctx.createRadialGradient(s.x,s.y,0,s.x,s.y,s.r*4);
+      g.addColorStop(0,s.sat>0?`hsla(${s.hue},80%,80%,0.2)`:'rgba(255,255,255,0.2)');
+      g.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle=g;
+      ctx.beginPath();
+      ctx.arc(s.x,s.y,s.r*4,0,Math.PI*2);
+      ctx.fill();
+    }
+  });
+}
+
+function drawShooters(){
+  for(let i=shooters.length-1;i>=0;i--){
+    const s=shooters[i];
+    s.trail.push({x:s.x,y:s.y});
+    if(s.trail.length>18) s.trail.shift();
+    s.x+=s.vx; s.y+=s.vy;
+    s.life-=s.decay;
+    if(s.life<=0||s.x<-100||s.x>W+100||s.y>H+50){shooters.splice(i,1);continue;}
+    ctx.beginPath();
+    s.trail.forEach((pt,j)=>{
+      const a=(j/s.trail.length)*s.life*0.8;
+      ctx.strokeStyle=`hsla(${s.hue},90%,90%,${a})`;
+      ctx.lineWidth=0.5+(j/s.trail.length)*1.5;
+      if(j===0) ctx.moveTo(pt.x,pt.y);
+      else ctx.lineTo(pt.x,pt.y);
+    });
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(s.x,s.y,1.5,0,Math.PI*2);
+    ctx.fillStyle=`hsla(${s.hue},80%,95%,${s.life})`;
+    ctx.fill();
+  }
+}
+
+function drawParticles(){
+  for(let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    p.trail.push({x:p.x,y:p.y});
+    if(p.trail.length>8) p.trail.shift();
+    p.x+=p.vx; p.y+=p.vy;
+    p.vx*=0.97; p.vy*=0.97;
+    p.vy+=0.04;
+    p.life-=p.decay;
+    if(p.life<=0){particles.splice(i,1);continue;}
+    ctx.beginPath();
+    for(let j=0;j<p.trail.length;j++){
+      const a=(j/p.trail.length)*p.life*0.7;
+      ctx.strokeStyle=`hsla(${p.hue},90%,70%,${a})`;
+      ctx.lineWidth=p.r*(j/p.trail.length);
+      if(j===0) ctx.moveTo(p.trail[j].x,p.trail[j].y);
+      else ctx.lineTo(p.trail[j].x,p.trail[j].y);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.r*p.life,0,Math.PI*2);
+    ctx.fillStyle=`hsla(${p.hue},90%,80%,${p.life})`;
+    ctx.fill();
+  }
+}
+
+function drawGravityField(){
+  if(!mouse.active) return;
+  const rings=5;
+  for(let r=1;r<=rings;r++){
+    const radius = r*35*(1+Math.sin(time*0.05)*0.1);
+    const alpha = (1-r/rings)*0.12;
+    ctx.beginPath();
+    ctx.arc(mouse.x,mouse.y,radius,0,Math.PI*2);
+    ctx.strokeStyle=`rgba(180,200,255,${alpha})`;
+    ctx.lineWidth=0.5;
+    ctx.stroke();
+  }
+  // cursor glow
+  const g=ctx.createRadialGradient(mouse.x,mouse.y,0,mouse.x,mouse.y,60);
+  g.addColorStop(0,'rgba(150,180,255,0.12)');
+  g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g;
+  ctx.beginPath();
+  ctx.arc(mouse.x,mouse.y,60,0,Math.PI*2);
+  ctx.fill();
+}
+
+function frame(){
+  time++;
+
+  // trail effect
+  ctx.fillStyle='rgba(0,0,2,0.25)';
+  ctx.fillRect(0,0,W,H);
+
+  drawNebulas();
+  drawGalaxy();
+  drawStars();
+  drawGravityField();
+  drawShooters();
+  drawParticles();
+
+  // shooting star timer
+  shooterTimer++;
+  if(shooterTimer>90+Math.random()*120){
+    spawnShooter();
+    shooterTimer=0;
+  }
+
+  requestAnimationFrame(frame);
+}
+
+// Events
+wrap.addEventListener('mousemove',e=>{
+  const r=canvas.getBoundingClientRect();
+  const scaleX=W/r.width, scaleY=H/r.height;
+  mouse.x=(e.clientX-r.left)*scaleX;
+  mouse.y=(e.clientY-r.top)*scaleY;
+  mouse.active=true;
+});
+wrap.addEventListener('mouseleave',()=>{ mouse.active=false; });
+wrap.addEventListener('click',e=>{
+  const r=canvas.getBoundingClientRect();
+  const scaleX=W/r.width, scaleY=H/r.height;
+  burst((e.clientX-r.left)*scaleX,(e.clientY-r.top)*scaleY);
+});
+wrap.addEventListener('touchmove',e=>{
+  e.preventDefault();
+  const r=canvas.getBoundingClientRect();
+  const scaleX=W/r.width, scaleY=H/r.height;
+  mouse.x=(e.touches[0].clientX-r.left)*scaleX;
+  mouse.y=(e.touches[0].clientY-r.top)*scaleY;
+  mouse.active=true;
+},{passive:false});
+wrap.addEventListener('touchend',()=>{ mouse.active=false; });
+wrap.addEventListener('touchstart',e=>{
+  const r=canvas.getBoundingClientRect();
+  const scaleX=W/r.width, scaleY=H/r.height;
+  burst((e.touches[0].clientX-r.left)*scaleX,(e.touches[0].clientY-r.top)*scaleY);
+});
+wrap.addEventListener('wheel',e=>{
+  e.preventDefault();
+},{passive:false});
+
+resize();
+initGalaxy();
+frame();
+window.addEventListener('resize', ()=>{ resize(); initGalaxy(); });
+</script>
